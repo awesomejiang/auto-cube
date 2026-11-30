@@ -30,6 +30,11 @@ header p { margin-top: 5px; }
 .panel { background: #211d28; border: 1px solid var(--border); border-radius: 13px; padding: 16px; min-width: 0; }
 .panel > p { margin-top: 7px; }
 .target-list { display: grid; gap: 8px; margin-top: 13px; }
+.target-group { margin-top: 13px; }
+.target-group + .target-group { border-top: 1px solid var(--border); padding-top: 12px; }
+.target-group h3 { margin: 0; font-size: 14px; }
+.target-group-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.group-toggle { margin-top: 12px; }
 .target-row { display: grid; grid-template-columns: 61px 1fr; align-items: start; color: var(--muted); font-size: 13px; }
 .target-row > span { padding-top: 8px; }
 .target-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }

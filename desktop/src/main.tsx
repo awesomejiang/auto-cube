@@ -3,12 +3,26 @@ import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 
-type Mode = "potential" | "either" | "cp";
+type Mode = "potential" | "either" | "cp" | "flame";
 type Report = { running: boolean; error: boolean; lines: string[] };
 const emptyReport: Report = { running: false, error: false, lines: [] };
 const targetKey = "quanah-cube.targets";
-const categories = "STR DEX INT LUK ALL ATT MATT HP MP DEF BOSS IED DMG CRIT CRITDMG DROP MESO CD1 CD2".split(" ");
+const maxTargetGroups = 5;
+const equipmentLevelKey = "quanah-cube.equipment-level";
+const equipmentLevels = [140, 150, 160, 200, 250];
+const baseCategories = "STR DEX INT LUK ALL ATT MATT HP MP DEF BOSS IED DMG CRIT CRITDMG DROP MESO CD1 CD2".split(" ");
+
+function thresholdOptions(level: number) {
+  const main = level >= 160 ? [10, 13] : [9, 12];
+  const all = level >= 160 ? [7, 10] : [6, 9];
+  return ["STR", "DEX", "INT", "LUK", "ALL"].flatMap(stat =>
+    (stat === "ALL" ? all : main).map(minimum => [`${stat}${minimum}`, `${stat} ≥${minimum}%`])
+  );
+}
+
+const thresholdCodes = [...thresholdOptions(150), ...thresholdOptions(160)].map(([code]) => code);
 const categoryLabels: Record<string, string> = {
+  ...Object.fromEntries([...thresholdOptions(150), ...thresholdOptions(160)]),
   ATT: "ATT %", MATT: "MATT %", CD1: "CDR -1 秒", CD2: "CDR -2 秒",
 };
 const cpKey = "quanah-cube.stop-on-cp";
@@ -20,22 +34,31 @@ function selectedCategories(target: string) {
     return code === "CD" ? ["CD1", "CD2"] : [code];
   });
   return [...new Set(codes)]
-    .filter(part => categories.includes(part));
+    .filter(part => baseCategories.includes(part) || thresholdCodes.includes(part));
 }
 
-function loadTargets(): string[] {
+function isTargetGroup(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length === 3 && value.every(item => typeof item === "string");
+}
+
+function loadTargets(): string[][] {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(targetKey) ?? "null");
-    if (Array.isArray(saved) && saved.length === 3 && saved.every(value => typeof value === "string")) {
-      return saved.map(value => selectedCategories(value).join("|"));
+    const groups = isTargetGroup(saved) ? [saved] : saved;
+    if (Array.isArray(groups) && groups.length >= 1 && groups.length <= maxTargetGroups && groups.every(isTargetGroup)) {
+      return groups.map(group => group.map(value => selectedCategories(value).join("|")));
     }
   } catch {
     // Invalid stored preferences fall back to the example.
   }
-  return ["STR", "STR|ALL", ""];
+  return [["STR", "STR|ALL", ""]];
 }
 
 function App() {
+  const [equipmentLevel, setEquipmentLevel] = useState(() => {
+    const saved = Number(localStorage.getItem(equipmentLevelKey));
+    return equipmentLevels.includes(saved) ? saved : 160;
+  });
   const [targets, setTargets] = useState(loadTargets);
   const [stopOnCp, setStopOnCp] = useState(() => localStorage.getItem(cpKey) === "true");
   const [detailedLog, setDetailedLog] = useState(() => localStorage.getItem(detailedLogKey) === "true");
@@ -44,7 +67,8 @@ function App() {
   const [message, setMessage] = useState("");
   const log = useRef<HTMLPreElement>(null);
   const busy = pending || report.running;
-  const hasTargets = targets.some(Boolean);
+  const hasTargets = targets.some(group => group.some(Boolean));
+  const categories = [...baseCategories, ...thresholdOptions(equipmentLevel).map(([code]) => code)];
 
   useEffect(() => {
     if (!report.running) return;
@@ -71,19 +95,36 @@ function App() {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [report.lines]);
 
-  function updateTarget(index: number, value: string) {
-    const next = targets.map((target, position) => position === index ? value : target);
+  function saveTargets(next: string[][]) {
     setTargets(next);
     localStorage.setItem(targetKey, JSON.stringify(next));
   }
 
+  function updateTarget(groupIndex: number, index: number, value: string) {
+    saveTargets(targets.map((group, position) => position === groupIndex
+      ? group.map((target, slot) => slot === index ? value : target)
+      : group));
+  }
+
+  function changeEquipmentLevel(level: number) {
+    const nextOptions = thresholdOptions(level);
+    const replacements = new Map(thresholdOptions(equipmentLevel).map(([code], index) =>
+      [code, nextOptions[index][0]]
+    ));
+    setEquipmentLevel(level);
+    localStorage.setItem(equipmentLevelKey, String(level));
+    saveTargets(targets.map(group => group.map(target =>
+      [...new Set(selectedCategories(target).map(code => replacements.get(code) ?? code))].join("|")
+    )));
+  }
+
   async function start(nextMode: Mode) {
-    const normalized = targets.map(target => target.trim().toUpperCase());
+    const normalized = targets.map(group => group.map(target => target || "*"));
     setPending(true);
     setMessage("");
     try {
       await invoke("start_run", {
-        mode: nextMode, targets: normalized.map(target => target || "*"), detailedLog,
+        mode: nextMode, targets: normalized, detailedLog,
       });
       setReport({ running: true, error: false, lines: [] });
     } catch (error) {
@@ -94,6 +135,10 @@ function App() {
   }
 
   function startReroll() {
+    if (targets.length > 1 && targets.some(group => !group.some(Boolean))) {
+      setMessage("每组至少选一条目标词条。");
+      return;
+    }
     if (!hasTargets && !stopOnCp) {
       setMessage("请选择至少一个目标词条，或勾选 CP 增加时停止。");
       return;
@@ -127,31 +172,53 @@ function App() {
         <section className="panel" aria-labelledby="targets-heading">
           <h2 id="targets-heading">目标词条</h2>
           <p>三条可换序。每条可选多个备选，留空表示任意。冷却缩减按总秒数计算。</p>
-          <div className="target-list">
-            {targets.map((target, index) => {
-              const selected = selectedCategories(target);
-              const available = categories.filter(category => !selected.includes(category));
-              return <div className="target-row" key={index}>
-                <span>条件 {index + 1}</span>
-                <div className="target-controls">
-                  {selected.map(category => (
-                    <button type="button" className="chip" disabled={busy} key={category}
-                      aria-label={`移除条件 ${index + 1} 的 ${category}`}
-                      onClick={() => updateTarget(index, selected.filter(value => value !== category).join("|"))}>
-                      {categoryLabels[category] ?? category} <span aria-hidden="true">×</span>
-                    </button>
-                  ))}
-                  <select aria-label={`给条件 ${index + 1} 添加词条`} value="" disabled={busy || !available.length}
-                    onChange={event => {
-                      if (event.target.value) updateTarget(index, [...selected, event.target.value].join("|"));
-                    }}>
-                    <option value="" disabled>{selected.length ? "添加备选" : "任意 · 选择词条"}</option>
-                    {available.map(category => <option key={category} value={category}>{categoryLabels[category] ?? category}</option>)}
-                  </select>
+          <label className="cp-toggle">
+            装备等级
+            <select value={equipmentLevel} disabled={busy}
+              onChange={event => changeEquipmentLevel(Number(event.target.value))}>
+              {equipmentLevels.map(level => <option key={level} value={level}>{level}</option>)}
+            </select>
+          </label>
+          {targets.map((group, groupIndex) => (
+            <div className="target-group" key={groupIndex}>
+              {targets.length > 1 && (
+                <div className="target-group-heading">
+                  <h3>{groupIndex === 0 ? "目标组 1" : `或 · 目标组 ${groupIndex + 1}`}</h3>
+                  <button type="button" disabled={busy} aria-label={`移除目标组 ${groupIndex + 1}`}
+                    onClick={() => saveTargets(targets.filter((_, index) => index !== groupIndex))}>移除</button>
                 </div>
-              </div>;
-            })}
-          </div>
+              )}
+              <div className="target-list">
+                {group.map((target, index) => {
+                  const selected = selectedCategories(target);
+                  const available = categories.filter(category => !selected.includes(category));
+                  return <div className="target-row" key={index}>
+                    <span>条件 {index + 1}</span>
+                    <div className="target-controls">
+                      {selected.map(category => (
+                        <button type="button" className="chip" disabled={busy} key={category}
+                          aria-label={`移除目标组 ${groupIndex + 1} 条件 ${index + 1} 的 ${category}`}
+                          onClick={() => updateTarget(groupIndex, index, selected.filter(value => value !== category).join("|"))}>
+                          {categoryLabels[category] ?? category} <span aria-hidden="true">×</span>
+                        </button>
+                      ))}
+                      <select aria-label={`给目标组 ${groupIndex + 1} 条件 ${index + 1} 添加词条`} value="" disabled={busy || !available.length}
+                        onChange={event => {
+                          if (event.target.value) updateTarget(groupIndex, index, [...selected, event.target.value].join("|"));
+                        }}>
+                        <option value="" disabled>{selected.length ? "添加备选" : "任意 · 选择词条"}</option>
+                        {available.map(category => <option key={category} value={category}>{categoryLabels[category] ?? category}</option>)}
+                      </select>
+                    </div>
+                  </div>;
+                })}
+              </div>
+            </div>
+          ))}
+          <button className="group-toggle" type="button" disabled={busy || targets.length >= maxTargetGroups}
+            onClick={() => saveTargets([...targets, ["", "", ""]])}>
+            添加目标组（{targets.length}/{maxTargetGroups}）
+          </button>
           <label className="cp-toggle">
             <input type="checkbox" checked={stopOnCp} disabled={busy}
               onChange={event => {
@@ -179,6 +246,7 @@ function App() {
         {message && <p className="error" role="alert">{message}</p>}
       </section>
       <footer>
+        {!report.running && <button disabled={busy} onClick={() => void start("flame")}>开始 Auto Flame</button>}
         <div className="spacer" />
         {report.running
           ? <button className="stop" disabled={pending} onClick={() => void stop()}>停止</button>

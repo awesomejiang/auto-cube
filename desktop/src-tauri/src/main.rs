@@ -67,7 +67,7 @@ fn package_dir() -> Result<PathBuf, String> {
 #[tauri::command]
 fn start_run(
     mode: String,
-    targets: [String; 3],
+    targets: Vec<[String; 3]>,
     detailed_log: bool,
     state: tauri::State<'_, Shared>,
 ) -> Result<(), String> {
@@ -85,13 +85,21 @@ fn start_run(
         .creation_flags(0x08000000); // CREATE_NO_WINDOW
 
     match mode.as_str() {
-        "potential" => {
-            command.arg("--target").args(targets);
-        }
-        "either" => {
-            command.arg("--also-cp").arg("--target").args(targets);
+        "potential" | "either" => {
+            if targets.is_empty() || targets.len() > 5 {
+                return Err("请设置一到五组目标词条".to_owned());
+            }
+            if mode == "either" {
+                command.arg("--also-cp");
+            }
+            for group in targets {
+                command.arg("--target").args(group);
+            }
         }
         "cp" => {}
+        "flame" => {
+            command.arg("--flame");
+        }
         _ => return Err("无效的运行模式".to_owned()),
     }
     if !detailed_log {

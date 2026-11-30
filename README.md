@@ -9,6 +9,10 @@
 
 三个条件可以用 AFTER 中的任意顺序满足，每条实际词条只能匹配一个条件。`ALL` 表示全属性，留空表示任意词条。可选类别参考 [MathBro 的魔方计算器](https://brendonmay.github.io/cubingCalculator/)。
 
+最多可设置五组目标，任一组完整命中就停。例如第一组填写 `DROP`、`DROP`、留空，第二组填写三个 `STR`，即可同时等双掉率或三条 STR。
+
+自动洗火焰时，先打开 **Bonus Stats** 的 BEFORE / AFTER 结果页，再点击 **开始 Auto Flame**。右侧 Combat Power Change 高于左侧时，工具会停在结果页，等你手动选择 AFTER。
+
 `ATT` 和 `MATT` 匹配百分比物攻和魔攻。冷却缩减可分别选 **CDR -1 秒** 或 **CDR -2 秒**（命令行输入 `CD1` 或 `CD2`）。冷却条件按总秒数计算，例如两个 -1 秒条件可以由一条 -2 秒满足。
 
 Windows 本地构建还附带 `Quanah-Cube-CLI.exe`。命令行菜单如下。

@@ -38,6 +38,14 @@ COMPARISON_REGIONS = {
     "after_3": (536, 235, 894, 275),
     "reset": (382, 672, 526, 724),
 }
+FLAME_REGIONS = {
+    "banner": (219, -99, 730, -43),
+    "left_cp_label": (80, 641, 390, 687),
+    "right_cp_label": (568, 641, 878, 687),
+    "left": (61, 686, 350, 747),
+    "right": (547, 686, 836, 747),
+    "reset": (379, 910, 548, 962),
+}
 FAILURE = "failure"
 RESULT = "result"
 stop_requested = threading.Event()
@@ -45,6 +53,15 @@ COOLDOWN_LABEL = r"(?:all )?(?:skill )?cool\s*downs?(?: reduc(?:e|tion))?"
 COOLDOWN_NAMES = ("cooldown", "cool down", "skill cooldown", "skill cooldowns",
                   "all skill cooldowns", "cooldown reduction", "skill cooldown reduction")
 COOLDOWN_SECONDS = {"CD1": 1, "CD2": 2}
+STAT_THRESHOLDS = {
+    **{stat: (9, 10, 12, 13) for stat in ("STR", "DEX", "INT", "LUK")},
+    "ALL": (6, 7, 9, 10),
+}
+THRESHOLD_TARGETS = {
+    f"{stat}{minimum}": (stat, minimum)
+    for stat, minimums in STAT_THRESHOLDS.items()
+    for minimum in minimums
+}
 POTENTIAL_TYPES = {
     "STR": r"str",
     "DEX": r"dex",
@@ -97,6 +114,8 @@ def parse_potential(text, *, expected_count=3):
         clipped = re.search(r"(?:\.{2,3}|…)$", line)
         visible = line[:clipped.start()].strip() if clipped else line
         visible = re.sub(r"(?<=\d) +(?=\d)", "", visible)
+        # OCR can insert an I between the letters of Max MP.
+        visible = re.sub(r"^max m\s*i\s*p(?=\s*[:+]?\s*\d)", "max mp", visible)
         for kind, label in POTENTIAL_TYPES.items():
             match = re.fullmatch(rf"(?:{label})\s*:?\s*(?P<sign>[+-]?)\s*(?P<value>\d+)\s*(?P<unit>%|sec(?:onds?)?\.?)?", visible)
             if not match:
@@ -113,7 +132,7 @@ def parse_potential(text, *, expected_count=3):
             if (re.fullmatch(r"[a-z][a-z ()/.'-]+\s*(?::\s*[+-]?|[+-])\s*\d+\s*%?", line)
                     or re.fullmatch(r"(?:enables? (?:the )?(?:use of )?)?[<«]?decent [a-z ]+[>»]?", line)
                     or re.fullmatch(r"\d+\s*% chance to ignore \d+\s*% damage", line)
-                    or re.fullmatch(r"hp recovery [il]tems and skills\s*[+:]?\s*\d+\s*%", line)
+                    or re.fullmatch(r"hp recovery [il]tems and skills(?:\s*\.+|\s*[+:]?\s*\d+\s*%)", line)
                     or re.fullmatch(rf"{COOLDOWN_LABEL}\s*:?\s*[+-]?\s*\d+\s*sec(?:onds?)?\.?", visible)):
                 lines.append((None, line))
             elif clipped and len(re.findall(r"[a-z]", visible)) >= 3:
@@ -129,49 +148,74 @@ def parse_potential(text, *, expected_count=3):
     return tuple(lines) if len(lines) == expected_count else ()
 
 
+def potential_choices(line):
+    kind, text = line
+    if isinstance(kind, frozenset):
+        thresholds = {target for target, (stat, _) in THRESHOLD_TARGETS.items() if stat in kind}
+        return frozenset(), kind | thresholds
+    certain = {kind} if kind is not None else set()
+    possible = set()
+    if kind in STAT_THRESHOLDS:
+        percent = re.search(r"(\d+)\s*%$", text)
+        for minimum in STAT_THRESHOLDS[kind]:
+            if percent and int(percent[1]) >= minimum:
+                certain.add(f"{kind}{minimum}")
+            elif re.search(r"\.{2,}$", text):
+                possible.add(f"{kind}{minimum}")
+    return certain, certain | possible
+
+
 def matches_potential(targets, lines):
     if len(lines) != 3:
         return False
     if any(choices & COOLDOWN_SECONDS.keys() for choices in targets):
         return matches_with_cooldown(targets, lines)
     possible = False
-    for order in permutations(lines):
-        if all("*" in choices or kind in choices for choices, (kind, _) in zip(targets, order)):
+    for order in permutations(map(potential_choices, lines)):
+        if all("*" in choices or choices & certain for choices, (certain, _) in zip(targets, order)):
             return True
-        if all("*" in choices or (choices & kind if isinstance(kind, frozenset) else kind in choices)
-               for choices, (kind, _) in zip(targets, order)):
+        if all("*" in choices or choices & candidates for choices, (_, candidates) in zip(targets, order)):
             possible = True
     return None if possible else False
 
 
 def matches_with_cooldown(targets, lines):
-    kinds = tuple(kind for kind, _ in lines)
+    line_choices = tuple(map(potential_choices, lines))
     possible = False
     for selection in product(*targets):
         required = tuple(kind for kind in selection if kind != "*" and kind not in COOLDOWN_SECONDS)
         seconds = sum(COOLDOWN_SECONDS.get(kind, 0) for kind in selection)
-        for order in permutations(kinds):
+        for order in permutations(line_choices):
             assigned = tuple(zip(required, order))
             remaining = order[len(required):]
-            if (all(wanted == actual for wanted, actual in assigned)
-                    and sum(COOLDOWN_SECONDS.get(kind, 0) for kind in remaining) >= seconds):
+            if (all(wanted in certain for wanted, (certain, _) in assigned)
+                    and sum(max((COOLDOWN_SECONDS.get(kind, 0) for kind in certain), default=0)
+                            for certain, _ in remaining) >= seconds):
                 return True
-            if all(wanted in actual if isinstance(actual, frozenset) else wanted == actual
-                   for wanted, actual in assigned):
+            if all(wanted in candidates for wanted, (_, candidates) in assigned):
                 possible_seconds = sum(
-                    max((COOLDOWN_SECONDS.get(candidate, 0) for candidate in kind), default=0)
-                    if isinstance(kind, frozenset) else COOLDOWN_SECONDS.get(kind, 0)
-                    for kind in remaining
+                    max((COOLDOWN_SECONDS.get(candidate, 0) for candidate in candidates), default=0)
+                    for _, candidates in remaining
                 )
                 possible |= possible_seconds >= seconds
     return None if possible else False
+
+
+def matched_target_group(target_groups, lines):
+    possible = False
+    for index, targets in enumerate(target_groups or (), 1):
+        match = matches_potential(targets, lines)
+        if match is True:
+            return index
+        possible |= match is None
+    return None if possible else 0
 
 
 def parse_target(value):
     choices = frozenset(part.strip() for part in (value.strip().upper() or "*").split("|"))
     if "CD" in choices:
         choices = (choices - {"CD"}) | {"CD1", "CD2"}
-    if choices == {"*"} or choices <= POTENTIAL_TYPES.keys():
+    if choices == {"*"} or choices <= (POTENTIAL_TYPES.keys() | THRESHOLD_TARGETS.keys()):
         return choices
     raise ValueError("请输入词条类别，例如 STR|ALL，或留空。")
 
@@ -190,16 +234,25 @@ def configure_targets():
     return targets
 
 
-def classify(dialog, reset, modal=False):
+def classify(dialog, reset, modal=False, *, flame=False):
     dialog = " ".join(re.findall(r"[a-z0-9]+", dialog.lower()))
     dialog = re.sub(r"\b(relevant|used) [lt1]tem\b", r"\1 item", dialog)
     reset = " ".join(re.findall(r"[a-z0-9]+", reset.lower()))
     if "please try again later" in dialog:
         return FAILURE
+    if flame:
+        bonus = re.search(r"\b(?:bonus stats?|additional options?)\b", dialog)
+        if not bonus or not all(word in dialog for word in ("reset", "confirm", "cancel")):
+            return None
+        if all(word in dialog for word in ("relevant item", "used item", "quanah crystal")):
+            return "confirm2"
+        if "one more time" in dialog or "would you like" in dialog:
+            return "confirm1"
+        return None
     if all(word in dialog for word in ("potential", "one more time", "confirm", "cancel")):
         return "confirm1"
-    if all(word in dialog for word in ("relevant item", "used item", "quanah crystal",
-                                      "reset potential", "confirm", "cancel")):
+    if (all(word in dialog for word in ("relevant item", "used item", "reset potential", "confirm", "cancel"))
+            and re.search(r"\bused item (?:quanah crystal|mapae fragment)\b", dialog)):
         return "confirm2"
     if not modal and "materials owned" in reset:
         return RESULT
@@ -301,9 +354,10 @@ def potential_templates():
         return {}
 
 
-def panel_pixels(frame, x, y, scale):
+def panel_pixels(frame, x, y, scale, *, flame=False):
     # Include Reset x1 so unchanged headers alone cannot signal a ready result.
-    regions = ((-2, -2, 96, 23), (486, -2, 570, 23), COMPARISON_REGIONS["reset"])
+    regions = ((-2, -2, 96, 23), (486, -2, 570, 23),
+               (FLAME_REGIONS if flame else COMPARISON_REGIONS)["reset"])
     return tuple(
         ImageOps.grayscale(frame.crop((
             round(x + left * scale), round(y + top * scale),
@@ -313,19 +367,20 @@ def panel_pixels(frame, x, y, scale):
     )
 
 
-def cached_comparison_position(frame, panel):
+def cached_comparison_position(frame, panel, *, flame=False):
     saved = panel.get("position") if panel is not None else None
     if saved is not None:
         size, position, signatures = saved
-        if size == frame.size and panel_pixels(frame, *position) == signatures:
+        if size == frame.size and panel_pixels(frame, *position, flame=flame) == signatures:
             return position
     return None
 
 
-def locate_comparison_position(frame):
+def locate_comparison_position(frame, *, flame=False):
     gray = ImageOps.grayscale(frame)
-    x_offset, y_offset = round(frame.width * .24), round(frame.height * .32)
-    title_band = gray.crop((x_offset, y_offset, round(frame.width * .76), round(frame.height * .43)))
+    top, bottom = (.234, .274) if flame else (.32, .43)
+    x_offset, y_offset = round(frame.width * .24), round(frame.height * top)
+    title_band = gray.crop((x_offset, y_offset, round(frame.width * .76), round(frame.height * bottom)))
     pair = find_comparison_pair(title_band)
     if pair is None:
         x_offset = y_offset = 0
@@ -337,15 +392,16 @@ def locate_comparison_position(frame):
     return x + x_offset, y + y_offset, scale
 
 
-def comparison_reading(frame, *, read_cp=True, targets=None, panel=None):
-    position = cached_comparison_position(frame, panel)
+def comparison_reading(frame, *, read_cp=True, targets=None, panel=None, flame=False):
+    position = cached_comparison_position(frame, panel, flame=flame)
     found_position = position is None
     if found_position:
-        position = locate_comparison_position(frame)
+        position = locate_comparison_position(frame, flame=flame)
     x, y, scale = position
+    regions = FLAME_REGIONS if flame else COMPARISON_REGIONS
 
     def region(name):
-        left, top, right, bottom = COMPARISON_REGIONS[name]
+        left, top, right, bottom = regions[name]
         box = (round(x + left * scale), round(y + top * scale),
                round(x + right * scale), round(y + bottom * scale))
         if box[0] < 0 or box[1] < 0 or box[2] > frame.width or box[3] > frame.height:
@@ -356,11 +412,27 @@ def comparison_reading(frame, *, read_cp=True, targets=None, panel=None):
         box = region(name)
         return ocr_box(frame, box, psm=7, **options) if box is not None else ""
 
+    if flame and not re.search(r"\bbonus\s+stats?\b", read("banner").lower()):
+        raise ValueError("未能确认 Bonus Stats 火焰结果页")
     if not all("combat power change" in read(name).lower()
                for name in ("left_cp_label", "right_cp_label")):
         raise ValueError("已定位比较面板，但未能确认两侧 Combat Power Change 标题")
     if found_position and panel is not None:
-        panel["position"] = (frame.size, position, panel_pixels(frame, *position))
+        panel["position"] = (frame.size, position, panel_pixels(frame, *position, flame=flame))
+    if flame:
+        if not re.search(r"\breset\s*x\s*1\b", read("reset").lower()):
+            raise ValueError("已定位火焰结果页，但未能确认 Reset x1")
+        values = []
+        for name, side in (("left", "左侧"), ("right", "右侧")):
+            box = region(name)
+            if box is None:
+                raise ValueError(f"{side}火焰 CP 区域不完整")
+            gray = ImageOps.grayscale(frame.crop(box))
+            try:
+                values.append(read_cropped_cp_number(gray.size, gray.tobytes()))
+            except ValueError as error:
+                raise ValueError(f"{side}火焰 CP 数值无法确认。OCR 原文：{error}") from error
+        return tuple(values), ()
     templates = potential_templates()
     names = tuple(f"after_{index}" for index in range(1, 4))
     raw_lines = [""] * 3
@@ -371,7 +443,7 @@ def comparison_reading(frame, *, read_cp=True, targets=None, panel=None):
         lines = tuple(line if line is not None else unknown for line in known_lines)
         if all(line is not None for line in known_lines):
             return lines
-        if targets is not None and matches_potential(targets, lines) is False:
+        if targets is not None and matched_target_group(targets, lines) == 0:
             return lines
         return None
 
@@ -398,8 +470,35 @@ def comparison_reading(frame, *, read_cp=True, targets=None, panel=None):
     if lines is None:
         raw = " | ".join(line or "（空）" for line in raw_lines)
         raise ValueError(f"无法确认三条 AFTER 词条。OCR 原文：{raw}")
+    if not re.search(r"\breset\s*x\s*1\b", read("reset").lower()):
+        raise ValueError("已读取 CP 和词条，但未能确认 Reset x1")
+    return read_comparison_cp(read, frame, region) if read_cp else (None, None), lines
+
+
+@lru_cache(maxsize=32)
+def read_cropped_cp_number(size, pixels):
+    gray = Image.frombytes("L", size, pixels)
+    text = ""
+    for threshold in (155, 115, 95, 175):
+        mask = gray.point([0] * threshold + [255] * (256 - threshold))
+        ink = mask.getbbox()
+        if ink is None:
+            continue
+        image = ImageOps.expand(ImageOps.invert(mask.crop(ink)), border=12, fill=255)
+        text = pytesseract.image_to_string(
+            image, lang="eng",
+            config="--psm 7 -c tessedit_char_whitelist=0123456789,+-", timeout=2,
+        )
+        try:
+            return parse_number(text)
+        except ValueError:
+            continue
+    raise ValueError(text.strip() or "（空）")
+
+
+def read_comparison_cp(read, frame, region):
     values = []
-    for name in ("left", "right") if read_cp else ():
+    for name in ("left", "right"):
         try:
             value = parse_number(read(name, numeric=True, threshold=150), allow_spacing=False)
         except ValueError:
@@ -411,12 +510,17 @@ def comparison_reading(frame, *, read_cp=True, targets=None, panel=None):
                 try:
                     value = parse_number(text)
                 except ValueError as error:
-                    side = "左侧" if name == "left" else "右侧"
-                    raise ValueError(f"{side} CP 数值无法确认。OCR 原文：{text.strip() or '（空）'}") from error
+                    box = region(name)
+                    try:
+                        if box is None:
+                            raise error
+                        gray = ImageOps.grayscale(frame.crop(box))
+                        value = read_cropped_cp_number(gray.size, gray.tobytes())
+                    except ValueError as fallback_error:
+                        side = "左侧" if name == "left" else "右侧"
+                        raise ValueError(f"{side} CP 数值无法确认。OCR 原文：{text.strip() or '（空）'}") from fallback_error
         values.append(value)
-    if not re.search(r"\breset\s*x\s*1\b", read("reset").lower()):
-        raise ValueError("已读取 CP 和词条，但未能确认 Reset x1")
-    return tuple(values) if read_cp else (None, None), lines
+    return tuple(values)
 
 
 def has_teal_dialog(frame):
@@ -432,13 +536,18 @@ def has_teal_dialog(frame):
 
 
 CONFIRMATION_PATCHES = {
+    FAILURE: {"message": (1134, 638, 1426, 706), "button": (1195, 766, 1366, 824)},
     "confirm1": {"message": (1087, 638, 1474, 706), "buttons": (1107, 766, 1453, 824)},
     "confirm2": {"message": (1192, 687, 1369, 719), "crystal": (1240, 634, 1398, 662),
                  "buttons": (1107, 800, 1453, 858)},
 }
+FLAME_CONFIRMATION_MESSAGES = {
+    "confirm1": (1134, 638, 1426, 706),
+    "confirm2": (1099, 687, 1461, 719),
+}
 
 
-@lru_cache(maxsize=5)
+@lru_cache(maxsize=12)
 def confirmation_template(name):
     try:
         with Image.open(Path(__file__).with_name("confirmation-templates") / f"{name}.png") as image:
@@ -447,9 +556,13 @@ def confirmation_template(name):
         return None
 
 
-def matches_confirmation_template(frame, expected):
-    for name, bounds in CONFIRMATION_PATCHES[expected].items():
-        template = confirmation_template(f"{expected}-{name}")
+def matches_confirmation_template(frame, expected, *, flame=False, mapae=False):
+    patches = CONFIRMATION_PATCHES[expected]
+    if flame:
+        patches = {**patches, "message": FLAME_CONFIRMATION_MESSAGES[expected]}
+    for name, bounds in patches.items():
+        prefix = "mapae-" if mapae else "flame-" if flame and name == "message" else ""
+        template = confirmation_template(f"{prefix}{expected}-{name}")
         if template is None:
             return False
         left, top, right, bottom = bounds
@@ -473,6 +586,8 @@ def read_confirmation(frame, expected):
         return ocr_box(frame, scaled, psm=psm).strip()
 
     message = read((810, 471, 1240, 581), 6)
+    if expected == FAILURE:
+        return message
     top = 621 if expected == "confirm1" else 648
     confirm = read((900, top, 1002, top + 29), 7)
     cancel = read((1043, top, 1148, top + 29), 7)
@@ -572,6 +687,10 @@ class RegionCapture:
             self.user.ReleaseDC(None, screen)
 
 
+class ManualStop(RuntimeError):
+    pass
+
+
 class Window:
     def __init__(self, *, detailed_log=True):
         user = ctypes.WinDLL("user32", use_last_error=True)
@@ -599,9 +718,9 @@ class Window:
 
     def check(self):
         if stop_requested.is_set():
-            raise RuntimeError("已手动停止")
+            raise ManualStop("已手动停止")
         if self.user.GetAsyncKeyState(0x77) & 0x8000:
-            raise RuntimeError("已按 F8 停止")
+            raise ManualStop("已按 F8 停止")
         if self.user.GetForegroundWindow() != self.handle:
             raise RuntimeError("游戏窗口已失去焦点")
 
@@ -652,7 +771,7 @@ class Window:
         self.pause(KEY_INTERVAL + random.uniform(-KEY_JITTER, KEY_JITTER))
 
 
-def wait_for(window, expected, *, allow_failure=True, read_cp=True, targets=None, panel=None):
+def wait_for(window, expected, *, allow_failure=True, read_cp=True, targets=None, panel=None, flame=False):
     started = time.monotonic()
     deadline = started + TIMEOUT
     previous = None
@@ -661,15 +780,24 @@ def wait_for(window, expected, *, allow_failure=True, read_cp=True, targets=None
         frame = window.screenshot()
         modal = has_teal_dialog(frame)
         state = None
-        if modal and expected in ("confirm1", "confirm2"):
-            if matches_confirmation_template(frame, expected):
+        if modal and matches_confirmation_template(frame, FAILURE):
+            state = FAILURE
+        elif modal and expected in ("confirm1", "confirm2"):
+            if (matches_confirmation_template(frame, expected, flame=flame)
+                    or (expected == "confirm2" and not flame
+                        and matches_confirmation_template(frame, expected, mapae=True))):
                 state = expected
             else:
                 cropped = read_confirmation(frame, expected)
-                state = classify(cropped, "", True)
+                state = classify(cropped, "", True, flame=flame)
                 comparison_error = "确认框 OCR 原文：" + " | ".join(cropped.splitlines())
+        elif modal and expected == RESULT:
+            cropped = read_confirmation(frame, FAILURE)
+            if classify(cropped, "", True, flame=flame) == FAILURE:
+                state = FAILURE
+            comparison_error = "弹窗 OCR 原文：" + " | ".join(cropped.splitlines())
         if state is None and (modal or expected != RESULT):
-            state = classify(ocr(frame, "dialog"), "", modal)
+            state = classify(ocr(frame, "dialog"), "", modal, flame=flame)
         observed = None
         if state == FAILURE and allow_failure:
             observed = (state, None)
@@ -677,18 +805,18 @@ def wait_for(window, expected, *, allow_failure=True, read_cp=True, targets=None
             observed = (state, None)
         if (expected == RESULT and state is None and not modal and panel
                 and time.monotonic() - started < 0.6
-                and cached_comparison_position(frame, panel) is None):
+                and cached_comparison_position(frame, panel, flame=flame) is None):
             previous = None
             window.pause(0.12)
             continue
         if observed is None and expected == RESULT and state is None and not modal:
             try:
                 observed = (RESULT, comparison_reading(
-                    frame, read_cp=read_cp, targets=targets, panel=panel
+                    frame, read_cp=read_cp, targets=targets, panel=panel, flame=flame
                 ))
             except ValueError as error:
                 comparison_error = str(error)
-        if observed is None and expected == RESULT and state is None and not modal:
+        if observed is None and expected == RESULT and state is None and not modal and not flame:
             if classify(ocr(frame, "dialog"), ocr(frame, "reset")) == RESULT:
                 try:
                     values = numbers(frame) if read_cp else (None, None)
@@ -718,11 +846,12 @@ def play_stop_sound(frequencies):
         pass
 
 
-def run(window, targets=None, stop_on_cp=True, *, detailed_log=True):
+def run(window, targets=None, stop_on_cp=True, *, detailed_log=True, flame=False):
     reading_options = {
         "read_cp": stop_on_cp,
         "targets": targets,
         "panel": {},
+        "flame": flame,
     }
     _, (values, lines) = wait_for(window, RESULT, allow_failure=False, **reading_options)
     while True:
@@ -731,14 +860,15 @@ def run(window, targets=None, stop_on_cp=True, *, detailed_log=True):
             print(f"左 CP {left:,} | 右 CP {right:,}", flush=True)
         if detailed_log and lines:
             print("AFTER 词条  " + " | ".join(line for _, line in lines), flush=True)
-        match = matches_potential(targets, lines) if targets is not None else False
+        match = matched_target_group(targets, lines)
         if match:
             play_stop_sound((660, 880))
-            return "AFTER 词条符合条件，请在游戏中选择 AFTER"
+            return f"AFTER 命中目标组 {match}，请在游戏中选择 AFTER"
         if stop_on_cp and right > left:
             play_stop_sound((660, 880))
             return "右侧 CP 更高，请在游戏中选择 AFTER"
         if match is None:
+            play_stop_sound((520, 330))
             return "AFTER 有截断词条可能命中目标，请在游戏中确认"
         for expected in ("confirm1", "confirm2", RESULT):
             window.key(0x20)
@@ -760,14 +890,21 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--potential", action="store_true")
     parser.add_argument("--also-cp", action="store_true")
-    parser.add_argument("--target", nargs=3, metavar=("FIRST", "SECOND", "THIRD"))
+    parser.add_argument("--flame", action="store_true", help="自动重洗 Bonus Stats，CP 提高时停止")
+    parser.add_argument("--target", action="append", nargs=3, metavar=("FIRST", "SECOND", "THIRD"))
     parser.add_argument("--switch-now", action="store_true")
     parser.add_argument("--brief", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.flame and (args.potential or args.target or args.also_cp):
+        parser.error("火焰模式只按 CP 判断")
     detailed_log = not args.brief
     if args.target is not None:
         try:
-            targets = [parse_target(value) for value in args.target]
+            if len(args.target) > 5:
+                raise ValueError("最多可以设置五组目标")
+            targets = [[parse_target(value) for value in group] for group in args.target]
+            if any(all("*" in choices for choices in group) for group in targets):
+                raise ValueError("每组目标至少需要一个指定词条")
         except ValueError as error:
             parser.error(str(error))
     else:
@@ -789,7 +926,7 @@ def main():
         raise SystemExit("找不到 Tesseract OCR，请安装并加入 PATH")
     pytesseract.pytesseract.tesseract_cmd = tesseract
     if targets is None and args.potential:
-        targets = configure_targets()
+        targets = [configure_targets()]
     if args.switch_now:
         def listen_for_stop():
             try:
@@ -810,8 +947,10 @@ def main():
         time.sleep(5)
     try:
         print(run(Window(detailed_log=detailed_log), targets, targets is None or args.also_cp,
-                  detailed_log=detailed_log))
-    except RuntimeError as error:
+                  detailed_log=detailed_log, flame=args.flame))
+    except (RuntimeError, OSError) as error:
+        if not isinstance(error, ManualStop):
+            play_stop_sound((520, 330))
         message = str(error)
         if not detailed_log:
             message = message.partition("\n")[0]
