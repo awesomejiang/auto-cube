@@ -152,17 +152,20 @@ def parse_potential(text, *, expected_count=3):
 def potential_choices(line):
     kind, text = line
     if isinstance(kind, frozenset):
-        thresholds = {target for target, (stat, _) in THRESHOLD_TARGETS.items() if stat in kind}
+        thresholds = {target for target, (stat, _) in THRESHOLD_TARGETS.items()
+                      if stat in kind or "ALL" in kind}
         return frozenset(), kind | thresholds
     certain = {kind} if kind is not None else set()
     possible = set()
     if kind in STAT_THRESHOLDS:
         percent = re.search(r"(\d+)\s*%$", text)
-        for minimum in STAT_THRESHOLDS[kind]:
+        for target, (stat, minimum) in THRESHOLD_TARGETS.items():
+            if kind != stat and kind != "ALL":
+                continue
             if percent and int(percent[1]) >= minimum:
-                certain.add(f"{kind}{minimum}")
+                certain.add(target)
             elif re.search(r"\.{2,}$", text):
-                possible.add(f"{kind}{minimum}")
+                possible.add(target)
     return certain, certain | possible
 
 
