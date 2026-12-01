@@ -9,6 +9,7 @@ import threading
 import time
 import unicodedata
 from ctypes import wintypes
+from difflib import SequenceMatcher
 from functools import lru_cache
 from itertools import permutations, product
 from pathlib import Path
@@ -238,22 +239,36 @@ def classify(dialog, reset, modal=False, *, flame=False):
     dialog = " ".join(re.findall(r"[a-z0-9]+", dialog.lower()))
     dialog = re.sub(r"\b(relevant|used) [lt1]tem\b", r"\1 item", dialog)
     reset = " ".join(re.findall(r"[a-z0-9]+", reset.lower()))
-    if "please try again later" in dialog:
+    words = dialog.split()
+
+    def resembles(phrase):
+        if phrase in dialog:
+            return True
+        if not modal:
+            return False
+        expected = phrase.replace(" ", "")
+        count = len(phrase.split())
+        for width in range(max(1, count - 1), count + 2):
+            for start in range(len(words) - width + 1):
+                candidate = "".join(words[start:start + width])
+                if SequenceMatcher(None, expected, candidate, autojunk=False).ratio() >= 0.85:
+                    return True
+        return False
+
+    buttons = set(words)
+    if ("please try again later" in dialog
+            or ("confirm" in buttons and "cancel" not in buttons and resembles("please try again later"))):
         return FAILURE
-    if flame:
-        bonus = re.search(r"\b(?:bonus stats?|additional options?)\b", dialog)
-        if not bonus or not all(word in dialog for word in ("reset", "confirm", "cancel")):
-            return None
-        if all(word in dialog for word in ("relevant item", "used item", "quanah crystal")):
-            return "confirm2"
-        if "one more time" in dialog or "would you like" in dialog:
-            return "confirm1"
-        return None
-    if all(word in dialog for word in ("potential", "one more time", "confirm", "cancel")):
-        return "confirm1"
-    if (all(word in dialog for word in ("relevant item", "used item", "reset potential", "confirm", "cancel"))
-            and re.search(r"\bused item (?:quanah crystal|mapae fragment)\b", dialog)):
-        return "confirm2"
+    if {"confirm", "cancel"} <= buttons:
+        subjects = ("bonus stats", "additional options") if flame else ("potential",)
+        if resembles("reset") and any(resembles(subject) for subject in subjects):
+            material = r"quanah crystal" if flame else r"(?:quanah crystal|mapae fragment)"
+            if "used item" in dialog:
+                if resembles("relevant item") and re.search(rf"\bused item {material}\b", dialog):
+                    return "confirm2"
+                return None
+            if resembles("one more time") or (flame and resembles("would you like")):
+                return "confirm1"
     if not modal and "materials owned" in reset:
         return RESULT
     return None
