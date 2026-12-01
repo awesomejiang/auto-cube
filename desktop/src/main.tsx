@@ -172,6 +172,7 @@ function App() {
         <section className="panel" aria-labelledby="targets-heading">
           <h2 id="targets-heading">目标词条</h2>
           <p>三条可换序。每条可选多个备选，留空表示任意。冷却缩减按总秒数计算。</p>
+          <p>主属性百分比按总和判断，全属性计入主属性时按 1.1 倍折算。</p>
           <label className="cp-toggle">
             装备等级
             <select value={equipmentLevel} disabled={busy}

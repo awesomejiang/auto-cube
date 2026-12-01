@@ -1,0 +1,26 @@
+# 更新日志
+
+按 `main` 的推送记录倒序排列。早期没有本地推送记录的更新按提交列出。
+
+## 2026-12-01
+
+- 本次更新。带数值的主属性目标默认按总和判断。全属性计入主属性时按 1.1 倍折算，涉及不同主属性的目标组合按原值计入。桌面端增加折算提示，更新 Windows 便携包和 SHA-256 校验文件。
+- [`3df7e4a`](https://github.com/awesomejiang/auto-cube/commit/3df7e4a)。全属性可满足主属性百分比门槛，更新 Windows 便携包和校验文件。
+
+## 2026-11-30
+
+- [`27450e9`](https://github.com/awesomejiang/auto-cube/commit/27450e9)。确认框 OCR 加入模糊匹配，更新便携包和校验文件。
+- [`b6f0e69`](https://github.com/awesomejiang/auto-cube/commit/b6f0e69)。更新 Windows 便携包和校验文件。新版 EXE 内嵌前端，可脱离本地开发服务器启动。
+- [`fe93f6a`](https://github.com/awesomejiang/auto-cube/commit/fe93f6a)。加入 Auto Flame、马牌确认框、最多五组目标、装备等级和百分比门槛。改进 CP 和词条 OCR，区分命中与意外停止的提示音。
+
+## 2026-11-26
+
+- [`27b4feb`](https://github.com/awesomejiang/auto-cube/commit/27b4feb)。加快界面和词条识别，支持模板匹配、OCR 回退和提前排除目标。移除临时测试功能，加入详细日志开关。
+
+## 2026-11-25
+
+- [`b3741e7`](https://github.com/awesomejiang/auto-cube/commit/b3741e7)。加入 Tauri 桌面界面、目标词条设置和 OCR 重洗流程。
+- [`1657698`](https://github.com/awesomejiang/auto-cube/commit/1657698)。合并 Windows 打包分支。
+- [`e628f98`](https://github.com/awesomejiang/auto-cube/commit/e628f98)。在 README 加入 Windows 便携包下载链接。
+- [`16bfabf`](https://github.com/awesomejiang/auto-cube/commit/16bfabf)。加入 Windows x64 便携 ZIP。
+- [`80bae44`](https://github.com/awesomejiang/auto-cube/commit/80bae44)。初始版本，加入 Quanah 魔方自动重洗和 Windows 打包支持。

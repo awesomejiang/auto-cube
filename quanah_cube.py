@@ -150,28 +150,18 @@ def parse_potential(text, *, expected_count=3):
 
 
 def potential_choices(line):
-    kind, text = line
+    kind, _ = line
     if isinstance(kind, frozenset):
-        thresholds = {target for target, (stat, _) in THRESHOLD_TARGETS.items()
-                      if stat in kind or "ALL" in kind}
-        return frozenset(), kind | thresholds
+        return frozenset(), kind
     certain = {kind} if kind is not None else set()
-    possible = set()
-    if kind in STAT_THRESHOLDS:
-        percent = re.search(r"(\d+)\s*%$", text)
-        for target, (stat, minimum) in THRESHOLD_TARGETS.items():
-            if kind != stat and kind != "ALL":
-                continue
-            if percent and int(percent[1]) >= minimum:
-                certain.add(target)
-            elif re.search(r"\.{2,}$", text):
-                possible.add(target)
-    return certain, certain | possible
+    return certain, certain
 
 
 def matches_potential(targets, lines):
     if len(lines) != 3:
         return False
+    if any(choices & THRESHOLD_TARGETS.keys() for choices in targets):
+        return matches_with_stat_totals(targets, lines)
     if any(choices & COOLDOWN_SECONDS.keys() for choices in targets):
         return matches_with_cooldown(targets, lines)
     possible = False
@@ -181,6 +171,59 @@ def matches_potential(targets, lines):
         if all("*" in choices or choices & candidates for choices, (_, candidates) in zip(targets, order)):
             possible = True
     return None if possible else False
+
+
+def matches_with_stat_totals(targets, lines):
+    # Reserve rows for ordinary conditions, then allocate each remaining row
+    # to at most one percentage or cooldown total.
+    possible_match = False
+    for selection in product(*targets):
+        required = []
+        totals = {}
+        for choice in selection:
+            if choice in THRESHOLD_TARGETS:
+                stat, minimum = THRESHOLD_TARGETS[choice]
+                # Use tenths of a percent so the 1.1 conversion stays exact.
+                totals[stat] = totals.get(stat, 0) + minimum * 10
+            elif choice in COOLDOWN_SECONDS:
+                totals["CD"] = totals.get("CD", 0) + COOLDOWN_SECONDS[choice]
+            elif choice != "*":
+                required.append(choice)
+
+        main_stats = (totals.keys() | set(required)) & (STAT_THRESHOLDS.keys() - {"ALL"})
+        all_to_main_weight = 11 if len(main_stats) == 1 else 10
+        for order in permutations(lines):
+            assigned = tuple(zip(required, order))
+            if any(wanted != kind and not (isinstance(kind, frozenset) and wanted in kind)
+                   for wanted, (kind, _) in assigned):
+                continue
+            uncertain = any(wanted != kind for wanted, (kind, _) in assigned)
+            row_options = []
+            for kind, text in order[len(required):]:
+                candidates = kind if isinstance(kind, frozenset) else {kind}
+                percent = re.search(r"(\d+)\s*%$", text)
+                clipped = text.endswith("..")
+                options = [(None, 0, False)]
+                for stat, minimum in totals.items():
+                    if stat == "CD":
+                        seconds = max((COOLDOWN_SECONDS.get(candidate, 0) for candidate in candidates), default=0)
+                        if seconds:
+                            options.append((stat, seconds, isinstance(kind, frozenset)))
+                    elif stat in candidates or "ALL" in candidates:
+                        if isinstance(kind, frozenset) or clipped:
+                            options.append((stat, minimum, True))
+                        elif percent:
+                            weight = all_to_main_weight if kind == "ALL" and stat != "ALL" else 10
+                            options.append((stat, int(percent[1]) * weight, False))
+                row_options.append(options)
+
+            for allocation in product(*row_options):
+                if all(sum(value for stat, value, _ in allocation if stat == wanted) >= minimum
+                       for wanted, minimum in totals.items()):
+                    if not uncertain and not any(unknown for _, _, unknown in allocation):
+                        return True
+                    possible_match = True
+    return None if possible_match else False
 
 
 def matches_with_cooldown(targets, lines):
