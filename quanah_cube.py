@@ -132,7 +132,7 @@ def parse_potential(text, *, expected_count=3):
             # Keep recognizable non-target lines available for wildcard slots.
             if (re.fullmatch(r"[a-z][a-z ()/.'-]+\s*(?::\s*[+-]?|[+-])\s*\d+\s*%?", line)
                     or re.fullmatch(r"(?:enables? (?:the )?(?:use of )?)?[<«]?decent [a-z ]+[>»]?", line)
-                    or re.fullmatch(r"\d+\s*% chance to ignore \d+\s*% damage", line)
+                    or re.fullmatch(r"(?:\d+|§)\s*% chance to ignore \d+\s*% (?:damage\.*|da(?:m(?:a(?:g)?)?)?\.+)", line)
                     or re.fullmatch(r"hp recovery [il]tems and skills(?:\s*\.+|\s*[+:]?\s*\d+\s*%)", line)
                     or re.fullmatch(rf"{COOLDOWN_LABEL}\s*:?\s*[+-]?\s*\d+\s*sec(?:onds?)?\.?", visible)):
                 lines.append((None, line))
@@ -444,6 +444,14 @@ def locate_comparison_position(frame, *, flame=False):
     title_band = gray.crop((x_offset, y_offset, round(frame.width * .76), round(frame.height * bottom)))
     pair = find_comparison_pair(title_band)
     if pair is None:
+        # Smaller UI text and offset panels can evade the native-size title band.
+        x_offset, y_offset = round(frame.width * .15), round(frame.height * .17)
+        search = gray.crop((x_offset, y_offset, round(frame.width * .85), round(frame.height * .48)))
+        enlarged = search.resize((search.width * 2, search.height * 2), Image.Resampling.LANCZOS)
+        pair = find_comparison_pair(enlarged)
+        if pair is not None:
+            pair = tuple(tuple(value / 2 for value in label) for label in pair)
+    if pair is None:
         x_offset = y_offset = 0
         pair = find_comparison_pair(gray)
     if pair is None:
@@ -523,6 +531,11 @@ def comparison_reading(frame, *, read_cp=True, targets=None, panel=None, flame=F
                 continue
             raw_lines[index] = read(name, threshold=150).strip()
             parsed = parse_potential(raw_lines[index], expected_count=1)
+            if not parsed:
+                alternate = read(name).strip()
+                parsed = parse_potential(alternate, expected_count=1)
+                if parsed:
+                    raw_lines[index] = alternate
             if parsed:
                 known_lines[index] = parsed[0]
             lines = settled_lines()
