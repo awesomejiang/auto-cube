@@ -9,7 +9,7 @@ import threading
 import time
 import unicodedata
 from ctypes import wintypes
-from difflib import SequenceMatcher
+from difflib import SequenceMatcher, get_close_matches
 from functools import lru_cache
 from itertools import permutations, product
 from pathlib import Path
@@ -30,6 +30,8 @@ REGIONS = {
 }
 # Offsets from the BEFORE label at a 488-pixel BEFORE–AFTER separation.
 COMPARISON_REGIONS = {
+    "before_rank": (118, 48, 294, 88),
+    "after_rank": (606, 48, 782, 88),
     "left_cp_label": (78, 339, 400, 379),
     "right_cp_label": (573, 339, 902, 379),
     "left": (36, 381, 373, 434),
@@ -132,7 +134,7 @@ def parse_potential(text, *, expected_count=3):
             # Keep recognizable non-target lines available for wildcard slots.
             if (re.fullmatch(r"[a-z][a-z ()/.'-]+\s*(?::\s*[+-]?|[+-])\s*\d+\s*%?", line)
                     or re.fullmatch(r"(?:enables? (?:the )?(?:use of )?)?[<«]?decent [a-z ]+[>»]?", line)
-                    or re.fullmatch(r"(?:\d+|§)\s*% chance to ignore \d+\s*% (?:damage\.*|da(?:m(?:a(?:g)?)?)?\.+)", line)
+                    or re.fullmatch(r"(?:\d+|§)\s*% chance to ignore \d+\s*% (?:damage\.*|d(?:a(?:m(?:a(?:g)?)?)?)?\.+)", line)
                     or re.fullmatch(r"hp recovery [il]tems and skills(?:\s*\.+|\s*[+:]?\s*\d+\s*%)", line)
                     or re.fullmatch(rf"{COOLDOWN_LABEL}\s*:?\s*[+-]?\s*\d+\s*sec(?:onds?)?\.?", visible)):
                 lines.append((None, line))
@@ -461,7 +463,7 @@ def locate_comparison_position(frame, *, flame=False):
     return x + x_offset, y + y_offset, scale
 
 
-def comparison_reading(frame, *, read_cp=True, targets=None, panel=None, flame=False):
+def comparison_reading(frame, *, read_cp=True, targets=None, panel=None, flame=False, read_ranks=False):
     position = cached_comparison_position(frame, panel, flame=flame)
     found_position = position is None
     if found_position:
@@ -488,6 +490,20 @@ def comparison_reading(frame, *, read_cp=True, targets=None, panel=None, flame=F
         raise ValueError("已定位比较面板，但未能确认两侧 Combat Power Change 标题")
     if found_position and panel is not None:
         panel["position"] = (frame.size, position, panel_pixels(frame, *position, flame=flame))
+    ranks = None
+    if read_ranks:
+        raw_ranks = tuple(read(name).strip().lower() for name in ("before_rank", "after_rank"))
+        rank_names = ("rare", "epic", "unique", "legendary")
+        matches = [get_close_matches(raw, rank_names, n=2, cutoff=.85) for raw in raw_ranks]
+        if any(len(match) != 1 for match in matches):
+            raise ValueError(f"无法确认潜能等级。BEFORE / AFTER OCR：{raw_ranks[0]!r} / {raw_ranks[1]!r}")
+        ranks = tuple(match[0] for match in matches)
+        if ranks[0] == "unique" or (panel is not None and panel.get("tier_up")):
+            if not re.search(r"\breset\s*x\s*1\b", read("reset").lower()):
+                raise ValueError("已读取潜能等级，但未能确认 Reset x1")
+            if ranks not in {("unique", "unique"), ("unique", "legendary")}:
+                raise ValueError(f"升阶期间潜能等级异常：{ranks[0]} / {ranks[1]}")
+            return (None, None), (), ranks
     if flame:
         if not re.search(r"\breset\s*x\s*1\b", read("reset").lower()):
             raise ValueError("已定位火焰结果页，但未能确认 Reset x1")
@@ -546,7 +562,8 @@ def comparison_reading(frame, *, read_cp=True, targets=None, panel=None, flame=F
         raise ValueError(f"无法确认三条 AFTER 词条。OCR 原文：{raw}")
     if not re.search(r"\breset\s*x\s*1\b", read("reset").lower()):
         raise ValueError("已读取 CP 和词条，但未能确认 Reset x1")
-    return read_comparison_cp(read, frame, region) if read_cp else (None, None), lines
+    values = read_comparison_cp(read, frame, region) if read_cp else (None, None)
+    return (values, lines, ranks) if read_ranks else (values, lines)
 
 
 @lru_cache(maxsize=32)
@@ -886,20 +903,14 @@ def wait_for(window, expected, *, allow_failure=True, read_cp=True, targets=None
         if observed is None and expected == RESULT and state is None and not modal:
             try:
                 observed = (RESULT, comparison_reading(
-                    frame, read_cp=read_cp, targets=targets, panel=panel, flame=flame
+                    frame, read_cp=read_cp, targets=targets, panel=panel, flame=flame,
+                    read_ranks=not flame,
                 ))
             except ValueError as error:
                 comparison_error = str(error)
-        if observed is None and expected == RESULT and state is None and not modal and not flame:
-            if classify(ocr(frame, "dialog"), ocr(frame, "reset")) == RESULT:
-                try:
-                    values = numbers(frame) if read_cp else (None, None)
-                    lines = parse_potential(ocr(frame, "after_lines", psm=6)) if targets is not None else ()
-                    if lines or targets is None or (read_cp and values[1] > values[0]):
-                        observed = (RESULT, (values, lines))
-                except ValueError:
-                    pass
         if observed is not None and observed == previous:
+            if not flame and observed[0] == RESULT and panel is not None:
+                panel["tier_up"] = observed[1][2][0] == "unique"
             return observed
         if observed is not None:
             comparison_error = "连续两次读取尚未一致"
@@ -910,25 +921,50 @@ def wait_for(window, expected, *, allow_failure=True, read_cp=True, targets=None
     raise RuntimeError(f"等待{stage}超时\n原因：{detail}")
 
 
-def play_stop_sound(frequencies):
+def play_stop_sound(frequencies, volume=50):
+    if volume == 0:
+        return
+    import io
+    import math
+    import wave
     import winsound
+    from array import array
 
+    rate = 16000
+    # Keep the former maximum at 50%, with the remaining range below clipping.
+    gain = 24000 * volume / 50 if volume <= 50 else 24000 + (32767 - 24000) * (volume - 50) / 50
+    samples = array("h", (
+        round(gain * math.sin(math.tau * frequency * index / rate))
+        for frequency in frequencies
+        for index in range(rate * 160 // 1000)
+    ))
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        audio.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        audio.writeframes(samples.tobytes())
     try:
-        for frequency in frequencies:
-            winsound.Beep(frequency, 160)
+        winsound.PlaySound(buffer.getvalue(), winsound.SND_MEMORY | winsound.SND_NODEFAULT)
     except RuntimeError:
         pass
 
 
-def run(window, targets=None, stop_on_cp=True, *, detailed_log=True, flame=False):
+def run(window, targets=None, stop_on_cp=True, *, detailed_log=True, flame=False, alert_volume=50):
     reading_options = {
         "read_cp": stop_on_cp,
         "targets": targets,
         "panel": {},
         "flame": flame,
     }
-    _, (values, lines) = wait_for(window, RESULT, allow_failure=False, **reading_options)
+    _, reading = wait_for(window, RESULT, allow_failure=False, **reading_options)
     while True:
+        values, lines = reading[:2]
+        tier_up = not flame and reading[2][0] == "unique"
+        if tier_up:
+            if detailed_log:
+                print(f"潜能等级：Unique → {reading[2][1].title()}", flush=True)
+            if reading[2][1] == "legendary":
+                play_stop_sound((660, 880), alert_volume)
+                return "AFTER 已升到 Legendary，请在游戏中选择 AFTER"
         left, right = values
         if detailed_log and left is not None:
             print(f"左 CP {left:,} | 右 CP {right:,}", flush=True)
@@ -936,13 +972,13 @@ def run(window, targets=None, stop_on_cp=True, *, detailed_log=True, flame=False
             print("AFTER 词条  " + " | ".join(line for _, line in lines), flush=True)
         match = matched_target_group(targets, lines)
         if match:
-            play_stop_sound((660, 880))
+            play_stop_sound((660, 880), alert_volume)
             return f"AFTER 命中目标组 {match}，请在游戏中选择 AFTER"
-        if stop_on_cp and right > left:
-            play_stop_sound((660, 880))
+        if not tier_up and stop_on_cp and right > left:
+            play_stop_sound((660, 880), alert_volume)
             return "右侧 CP 更高，请在游戏中选择 AFTER"
         if match is None:
-            play_stop_sound((520, 330))
+            play_stop_sound((520, 330), alert_volume)
             return "AFTER 有截断词条可能命中目标，请在游戏中确认"
         for expected in ("confirm1", "confirm2", RESULT):
             window.key(0x20)
@@ -952,10 +988,10 @@ def run(window, targets=None, stop_on_cp=True, *, detailed_log=True, flame=False
                     print("服务器提示稍后重试，正在关闭提示框", flush=True)
                 window.pause(KEY_INTERVAL + random.uniform(-KEY_JITTER, KEY_JITTER))
                 window.key(0x0D)
-                _, (values, lines) = wait_for(window, RESULT, allow_failure=False, **reading_options)
+                _, reading = wait_for(window, RESULT, allow_failure=False, **reading_options)
                 break
             if state == RESULT:
-                values, lines = reading
+                break
 
 
 def main():
@@ -968,7 +1004,10 @@ def main():
     parser.add_argument("--target", action="append", nargs=3, metavar=("FIRST", "SECOND", "THIRD"))
     parser.add_argument("--switch-now", action="store_true")
     parser.add_argument("--brief", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--alert-volume", type=int, default=50, metavar="0–100", help="提示音量")
     args = parser.parse_args()
+    if not 0 <= args.alert_volume <= 100:
+        parser.error("提示音量必须在 0 到 100 之间")
     if args.flame and (args.potential or args.target or args.also_cp):
         parser.error("火焰模式只按 CP 判断")
     detailed_log = not args.brief
@@ -1021,10 +1060,10 @@ def main():
         time.sleep(5)
     try:
         print(run(Window(detailed_log=detailed_log), targets, targets is None or args.also_cp,
-                  detailed_log=detailed_log, flame=args.flame))
+                  detailed_log=detailed_log, flame=args.flame, alert_volume=args.alert_volume))
     except (RuntimeError, OSError) as error:
         if not isinstance(error, ManualStop):
-            play_stop_sound((520, 330))
+            play_stop_sound((520, 330), args.alert_volume)
         message = str(error)
         if not detailed_log:
             message = message.partition("\n")[0]

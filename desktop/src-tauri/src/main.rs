@@ -69,6 +69,7 @@ fn start_run(
     mode: String,
     targets: Vec<[String; 3]>,
     detailed_log: bool,
+    alert_volume: u8,
     state: tauri::State<'_, Shared>,
 ) -> Result<(), String> {
     let directory = package_dir()?;
@@ -76,6 +77,8 @@ fn start_run(
     command
         .arg(directory.join("quanah_cube.py"))
         .arg("--switch-now")
+        .arg("--alert-volume")
+        .arg(alert_volume.min(100).to_string())
         .current_dir(&directory)
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUNBUFFERED", "1")

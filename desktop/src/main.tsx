@@ -27,6 +27,7 @@ const categoryLabels: Record<string, string> = {
 };
 const cpKey = "quanah-cube.stop-on-cp";
 const detailedLogKey = "quanah-cube.detailed-log";
+const alertVolumeKey = "quanah-cube.alert-volume-v2";
 
 function selectedCategories(target: string) {
   const codes = target.split("|").flatMap(part => {
@@ -62,6 +63,13 @@ function App() {
   const [targets, setTargets] = useState(loadTargets);
   const [stopOnCp, setStopOnCp] = useState(() => localStorage.getItem(cpKey) === "true");
   const [detailedLog, setDetailedLog] = useState(() => localStorage.getItem(detailedLogKey) === "true");
+  const [alertVolume, setAlertVolume] = useState(() => {
+    const saved = localStorage.getItem(alertVolumeKey);
+    const volume = saved === null
+      ? Math.round(Number(localStorage.getItem("quanah-cube.alert-volume") ?? "100") / 2)
+      : Number(saved);
+    return Number.isInteger(volume) && volume >= 0 && volume <= 100 ? volume : 50;
+  });
   const [report, setReport] = useState(emptyReport);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
@@ -124,7 +132,7 @@ function App() {
     setMessage("");
     try {
       await invoke("start_run", {
-        mode: nextMode, targets: normalized, detailedLog,
+        mode: nextMode, targets: normalized, detailedLog, alertVolume,
       });
       setReport({ running: true, error: false, lines: [] });
     } catch (error) {
@@ -235,6 +243,16 @@ function App() {
             ? <span className="countdown" role="status">切回游戏 · {countdown} 秒</span>
             : <span>先打开魔方结果页，再在 5 秒内切回游戏</span>}
         </div>
+        <label className="cp-toggle">
+          提示音量
+          <input type="range" min={0} max={100} value={alertVolume} disabled={busy}
+            onChange={event => {
+              const volume = Number(event.target.value);
+              setAlertVolume(volume);
+              localStorage.setItem(alertVolumeKey, String(volume));
+            }} />
+          <span>{alertVolume}%</span>
+        </label>
         <label className="cp-toggle">
           <input type="checkbox" checked={detailedLog} disabled={busy}
             onChange={event => {
