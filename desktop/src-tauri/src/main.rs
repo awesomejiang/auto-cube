@@ -26,6 +26,7 @@ struct Session {
     child: Option<Child>,
     report: Report,
     stopped: bool,
+    updating: bool,
 }
 
 type Shared = Arc<Mutex<Session>>;
@@ -62,6 +63,69 @@ fn package_dir() -> Result<PathBuf, String> {
         }
     }
     Err("找不到 Python 运行时。请解压完整的 Windows 便携包。".to_owned())
+}
+
+fn portable_update(mode: &str, version: Option<String>) -> Result<String, String> {
+    let package = package_dir()?;
+    let parent = package.parent().ok_or("找不到便携包的上级目录")?;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?.as_nanos();
+    let base = if mode == "check" { std::env::temp_dir() } else { parent.to_path_buf() };
+    let staging = base.join(format!(".quanah-update-{}-{timestamp}", std::process::id()));
+    fs::create_dir(&staging).map_err(|error| error.to_string())?;
+    let result = (|| {
+        let script = staging.join("portable-update.ps1");
+        fs::write(&script, include_str!("../portable-update.ps1")).map_err(|error| error.to_string())?;
+        fs::write(staging.join("public-key.xml"), include_str!("../update-public-key.xml"))
+            .map_err(|error| error.to_string())?;
+        let windows = std::env::var_os("SystemRoot").ok_or("找不到 Windows 系统目录")?;
+        let mut command = Command::new(PathBuf::from(windows).join("System32/WindowsPowerShell/v1.0/powershell.exe"));
+        command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(script)
+            .args(["-Mode", mode, "-CurrentVersion", env!("CARGO_PKG_VERSION"), "-Package"])
+            .arg(package)
+            .arg("-AppProcessId").arg(std::process::id().to_string())
+            .creation_flags(0x08000000);
+        if let Some(version) = version {
+            command.arg("-ExpectedVersion").arg(version);
+        }
+        let output = command.output().map_err(|error| error.to_string())?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+        }
+    })();
+    if mode == "check" || result.is_err() {
+        let _ = fs::remove_dir_all(staging);
+    }
+    result
+}
+
+#[tauri::command]
+async fn check_update() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| portable_update("check", None))
+        .await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle, version: String, state: tauri::State<'_, Shared>) -> Result<(), String> {
+    {
+        let mut session = state.lock().unwrap();
+        if session.report.running || session.updating {
+            return Err("请在重洗结束后再更新。".to_owned());
+        }
+        session.updating = true;
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || portable_update("prepare", Some(version)))
+        .await.map_err(|error| error.to_string()).and_then(|result| result);
+    if let Err(error) = result {
+        state.lock().unwrap().updating = false;
+        return Err(error);
+    }
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -113,7 +177,7 @@ fn start_run(
     }
 
     let mut session = state.lock().unwrap();
-    if session.report.running {
+    if session.report.running || session.updating {
         return Err("已有任务正在运行".to_owned());
     }
     let mut child = command
@@ -214,7 +278,7 @@ fn save_window_size(window: &tauri::Window) {
 fn main() {
     tauri::Builder::default()
         .manage(Shared::default())
-        .invoke_handler(tauri::generate_handler![start_run, stop_run, get_report])
+        .invoke_handler(tauri::generate_handler![start_run, stop_run, get_report, check_update, install_update])
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 restore_window_size(&window);

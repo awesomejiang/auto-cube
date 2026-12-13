@@ -2,6 +2,8 @@
 
 适用于 Windows 10/11 x64 的 Quanah 魔方工具。
 
+[下载最新版 Windows 便携包](https://github.com/awesomejiang/auto-cube/releases/latest/download/Quanah-Cube-Windows-x64.zip)
+
 1. 用下文的 Windows 构建脚本生成桌面便携包，解压整个文件夹，双击 `Quanah-Cube.exe` 并确认 Windows 的管理员权限提示。
 2. 在游戏里打开带 **Reset x1** 的魔方结果页。
 3. 用下拉菜单添加目标词条，例如 `STR`、`STR|ALL`，第三条留空。点词条标签可移除。需要在右侧 CP 增加时也停下，就勾选 **CP 增加时停止**。清空全部词条并勾选该项可只按 CP 判断。
@@ -28,6 +30,10 @@ AFTER 会逐行比对词条模板，需要补读的行用 OCR 识别。若已知
 每次按键后等待约 0.2 秒，随机浮动 ±0.04 秒。实际间隔还会加上截图识别和服务器响应时间。工具识别到 `Please try again later.` 后会短暂等待，再按回车关闭提示。识别区域按参考画面的客户区比例设置。
 
 ## 构建便携包
+
+桌面版会在启动时检查 GitHub Releases，也可点「检查更新」。有新版时，空闲状态下点「更新并重启」，程序会校验签名和 ZIP 的 SHA-256，再替换便携目录中的程序与运行时。旧版本需要手动换一次新版便携包。
+
+发布更新时，将桌面端的 Cargo 和 Tauri 版本改为相同的版本号，重新构建 Windows ZIP，然后在 PowerShell 7 运行 `./sign-update.ps1 -Version <版本号>`。在对应的 `v<版本号>` GitHub Release 上传 ZIP、`update.json` 和 `update.json.sig`。签名私钥默认保存在本机 `%LOCALAPPDATA%\QuanahCubeSigning\release-key.pk8`，请妥善备份。
 
 ### Windows 10/11 x64
 

@@ -74,8 +74,38 @@ function App() {
   const [report, setReport] = useState(emptyReport);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
+  const [updateVersion, setUpdateVersion] = useState("");
+  const [updateStatus, setUpdateStatus] = useState("");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const log = useRef<HTMLPreElement>(null);
   const busy = pending || report.running;
+
+  async function checkUpdate(manual = false) {
+    setCheckingUpdate(true);
+    setUpdateStatus("");
+    try {
+      const version = await invoke<string>("check_update");
+      setUpdateVersion(version);
+      if (manual && !version) setUpdateStatus("暂无新版");
+    } catch (error) {
+      if (manual) setUpdateStatus(`检查更新失败：${String(error)}`);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  useEffect(() => { void checkUpdate(); }, []);
+
+  async function installUpdate() {
+    setPending(true);
+    setUpdateStatus("正在下载并校验更新…");
+    try {
+      await invoke("install_update", { version: updateVersion });
+    } catch (error) {
+      setUpdateStatus(`更新失败：${String(error)}`);
+      setPending(false);
+    }
+  }
   const hasTargets = targets.some(group => group.some(Boolean));
   const categories = [...baseCategories, ...thresholdOptions(equipmentLevel).map(([code]) => code)];
 
@@ -275,6 +305,15 @@ function App() {
         </label>
         <pre ref={log} tabIndex={0} aria-label="运行输出">{outputLines.join("\n") || "重洗结束后，这里会显示结果。"}</pre>
         {message && <p className="error" role="alert">{message}</p>}
+        <div className="cp-toggle">
+          <button type="button" disabled={busy || checkingUpdate} onClick={() => void checkUpdate(true)}>
+            {checkingUpdate ? "正在检查…" : "检查更新"}
+          </button>
+          {updateVersion && <button type="button" disabled={busy || checkingUpdate} onClick={() => void installUpdate()}>
+            更新到 {updateVersion} 并重启
+          </button>}
+          {updateStatus && <span role="status">{updateStatus}</span>}
+        </div>
       </section>
       <footer>
         {!report.running && <button disabled={busy} onClick={() => void start("flame")}>开始 Auto Flame</button>}
