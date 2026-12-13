@@ -63,6 +63,7 @@ function App() {
   const [targets, setTargets] = useState(loadTargets);
   const [stopOnCp, setStopOnCp] = useState(() => localStorage.getItem(cpKey) === "true");
   const [detailedLog, setDetailedLog] = useState(() => localStorage.getItem(detailedLogKey) === "true");
+  const [maxRolls, setMaxRolls] = useState("99999");
   const [alertVolume, setAlertVolume] = useState(() => {
     const saved = localStorage.getItem(alertVolumeKey);
     const volume = saved === null
@@ -127,12 +128,17 @@ function App() {
   }
 
   async function start(nextMode: Mode) {
+    const limit = Number(maxRolls);
+    if (!/^\d+$/.test(maxRolls) || !Number.isSafeInteger(limit) || limit < 1 || limit > 4294967295) {
+      setMessage("请输入有效的重洗次数上限（1–4294967295）。");
+      return;
+    }
     const normalized = targets.map(group => group.map(target => target || "*"));
     setPending(true);
     setMessage("");
     try {
       await invoke("start_run", {
-        mode: nextMode, targets: normalized, detailedLog, alertVolume,
+        mode: nextMode, targets: normalized, detailedLog, alertVolume, maxRolls: limit,
       });
       setReport({ running: true, error: false, lines: [] });
     } catch (error) {
@@ -252,6 +258,12 @@ function App() {
               localStorage.setItem(alertVolumeKey, String(volume));
             }} />
           <span>{alertVolume}%</span>
+        </label>
+        <label className="cp-toggle">
+          每次启动的重洗上限
+          <input type="number" min={1} max={4294967295} step={1} value={maxRolls} disabled={busy}
+            onChange={event => setMaxRolls(event.target.value)} />
+          <span>次</span>
         </label>
         <label className="cp-toggle">
           <input type="checkbox" checked={detailedLog} disabled={busy}

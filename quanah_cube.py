@@ -439,6 +439,17 @@ def cached_comparison_position(frame, panel, *, flame=False):
     return None
 
 
+def reset_result_signature(frame, panel):
+    position = cached_comparison_position(frame, panel)
+    if position is None or has_teal_dialog(frame):
+        return None
+    x, y, scale = position
+    # Include both potential panels through the last row, above the animated CP area.
+    box = tuple(round(base + offset * scale)
+                for base, offset in zip((x, y, x, y), (-2, 32, 903, 276)))
+    return frame.crop(box).tobytes()
+
+
 def locate_comparison_position(frame, *, flame=False):
     gray = ImageOps.grayscale(frame)
     top, bottom = (.234, .274) if flame else (.32, .43)
@@ -596,20 +607,15 @@ def read_comparison_cp(read, frame, region):
             try:
                 value = parse_number(read(name, numeric=True), allow_spacing=False)
             except ValueError:
-                # At lower contrast Tesseract can split a digit group with spaces.
-                text = read(name, numeric=True, threshold=90)
                 try:
-                    value = parse_number(text)
-                except ValueError as error:
                     box = region(name)
-                    try:
-                        if box is None:
-                            raise error
-                        gray = ImageOps.grayscale(frame.crop(box))
-                        value = read_cropped_cp_number(gray.size, gray.tobytes())
-                    except ValueError as fallback_error:
-                        side = "左侧" if name == "left" else "右侧"
-                        raise ValueError(f"{side} CP 数值无法确认。OCR 原文：{text.strip() or '（空）'}") from fallback_error
+                    if box is None:
+                        raise ValueError("数字区域不完整")
+                    gray = ImageOps.grayscale(frame.crop(box))
+                    value = read_cropped_cp_number(gray.size, gray.tobytes())
+                except ValueError as error:
+                    side = "左侧" if name == "left" else "右侧"
+                    raise ValueError(f"{side} CP 数值无法确认。OCR 原文：{error}") from error
         values.append(value)
     return tuple(values)
 
@@ -862,7 +868,8 @@ class Window:
         self.pause(KEY_INTERVAL + random.uniform(-KEY_JITTER, KEY_JITTER))
 
 
-def wait_for(window, expected, *, allow_failure=True, read_cp=True, targets=None, panel=None, flame=False):
+def wait_for(window, expected, *, allow_failure=True, read_cp=True, targets=None, panel=None,
+             flame=False, reset_signature=None, detailed_log=False):
     started = time.monotonic()
     deadline = started + TIMEOUT
     previous = None
@@ -889,6 +896,17 @@ def wait_for(window, expected, *, allow_failure=True, read_cp=True, targets=None
             comparison_error = "弹窗 OCR 原文：" + " | ".join(cropped.splitlines())
         if state is None and (modal or expected != RESULT):
             state = classify(ocr(frame, "dialog"), "", modal, flame=flame)
+        if reset_signature is not None:
+            if modal or state is not None or reset_result_signature(frame, panel) != reset_signature:
+                reset_signature = None
+            elif time.monotonic() - started >= 2:
+                # Recheck immediately before retrying the non-consuming Reset action.
+                if reset_result_signature(window.screenshot(), panel) == reset_signature:
+                    window.key(0x20)
+                    if detailed_log:
+                        print("结果页未变化，已补按一次 Reset", flush=True)
+                    comparison_error = "结果页未变化，补按一次 Reset 后仍未确认弹窗"
+                reset_signature = None
         observed = None
         if state == FAILURE and allow_failure:
             observed = (state, None)
@@ -948,7 +966,7 @@ def play_stop_sound(frequencies, volume=50):
         pass
 
 
-def run(window, targets=None, stop_on_cp=True, *, detailed_log=True, flame=False, alert_volume=50):
+def run(window, targets=None, stop_on_cp=True, *, detailed_log=True, flame=False, alert_volume=50, max_rolls=99999):
     reading_options = {
         "read_cp": stop_on_cp,
         "targets": targets,
@@ -956,6 +974,7 @@ def run(window, targets=None, stop_on_cp=True, *, detailed_log=True, flame=False
         "flame": flame,
     }
     _, reading = wait_for(window, RESULT, allow_failure=False, **reading_options)
+    rolls = 0
     while True:
         values, lines = reading[:2]
         tier_up = not flame and reading[2][0] == "unique"
@@ -980,9 +999,17 @@ def run(window, targets=None, stop_on_cp=True, *, detailed_log=True, flame=False
         if match is None:
             play_stop_sound((520, 330), alert_volume)
             return "AFTER 有截断词条可能命中目标，请在游戏中确认"
+        if rolls >= max_rolls:
+            return f"已达到重洗次数上限（{rolls:,} 次），停在结果页"
         for expected in ("confirm1", "confirm2", RESULT):
+            signature = None
+            if expected == "confirm1" and not flame:
+                signature = reset_result_signature(window.screenshot(), reading_options["panel"])
             window.key(0x20)
-            state, reading = wait_for(window, expected, **reading_options)
+            if expected == RESULT:
+                rolls += 1
+            state, reading = wait_for(window, expected, reset_signature=signature,
+                                      detailed_log=detailed_log, **reading_options)
             if state == FAILURE:
                 if detailed_log:
                     print("服务器提示稍后重试，正在关闭提示框", flush=True)
@@ -1005,7 +1032,10 @@ def main():
     parser.add_argument("--switch-now", action="store_true")
     parser.add_argument("--brief", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--alert-volume", type=int, default=50, metavar="0–100", help="提示音量")
+    parser.add_argument("--max-rolls", type=int, default=99999, help="每次启动的重洗次数上限")
     args = parser.parse_args()
+    if args.max_rolls < 1:
+        parser.error("重洗次数上限必须至少为 1")
     if not 0 <= args.alert_volume <= 100:
         parser.error("提示音量必须在 0 到 100 之间")
     if args.flame and (args.potential or args.target or args.also_cp):
@@ -1060,7 +1090,8 @@ def main():
         time.sleep(5)
     try:
         print(run(Window(detailed_log=detailed_log), targets, targets is None or args.also_cp,
-                  detailed_log=detailed_log, flame=args.flame, alert_volume=args.alert_volume))
+                  detailed_log=detailed_log, flame=args.flame, alert_volume=args.alert_volume,
+                  max_rolls=args.max_rolls))
     except (RuntimeError, OSError) as error:
         if not isinstance(error, ManualStop):
             play_stop_sound((520, 330), args.alert_volume)

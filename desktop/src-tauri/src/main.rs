@@ -70,6 +70,7 @@ fn start_run(
     targets: Vec<[String; 3]>,
     detailed_log: bool,
     alert_volume: u8,
+    max_rolls: u32,
     state: tauri::State<'_, Shared>,
 ) -> Result<(), String> {
     let directory = package_dir()?;
@@ -79,6 +80,8 @@ fn start_run(
         .arg("--switch-now")
         .arg("--alert-volume")
         .arg(alert_volume.min(100).to_string())
+        .arg("--max-rolls")
+        .arg(max_rolls.to_string())
         .current_dir(&directory)
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUNBUFFERED", "1")
