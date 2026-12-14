@@ -21,6 +21,7 @@ function thresholdOptions(level: number) {
 }
 
 const thresholdCodes = [...thresholdOptions(150), ...thresholdOptions(160)].map(([code]) => code);
+const customStatPattern = /^(STR|DEX|INT|LUK)>\d{1,3}(?:\.\d)?$/;
 const categoryLabels: Record<string, string> = {
   ...Object.fromEntries([...thresholdOptions(150), ...thresholdOptions(160)]),
   ATT: "ATT %", MATT: "MATT %", CD1: "CDR -1 秒", CD2: "CDR -2 秒",
@@ -35,7 +36,7 @@ function selectedCategories(target: string) {
     return code === "CD" ? ["CD1", "CD2"] : [code];
   });
   return [...new Set(codes)]
-    .filter(part => baseCategories.includes(part) || thresholdCodes.includes(part));
+    .filter(part => baseCategories.includes(part) || thresholdCodes.includes(part) || customStatPattern.test(part));
 }
 
 function isTargetGroup(value: unknown): value is string[] {
@@ -74,6 +75,9 @@ function App() {
   const [report, setReport] = useState(emptyReport);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
+  const [customTarget, setCustomTarget] = useState<{ group: number; slot: number } | null>(null);
+  const [customStat, setCustomStat] = useState("STR");
+  const [customMinimum, setCustomMinimum] = useState("33");
   const [updateVersion, setUpdateVersion] = useState("");
   const [updateStatus, setUpdateStatus] = useState("");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -230,7 +234,10 @@ function App() {
                 <div className="target-group-heading">
                   <h3>{groupIndex === 0 ? "目标组 1" : `或 · 目标组 ${groupIndex + 1}`}</h3>
                   <button type="button" disabled={busy} aria-label={`移除目标组 ${groupIndex + 1}`}
-                    onClick={() => saveTargets(targets.filter((_, index) => index !== groupIndex))}>移除</button>
+                    onClick={() => {
+                      setCustomTarget(null);
+                      saveTargets(targets.filter((_, index) => index !== groupIndex));
+                    }}>移除</button>
                 </div>
               )}
               <div className="target-list">
@@ -244,16 +251,35 @@ function App() {
                         <button type="button" className="chip" disabled={busy} key={category}
                           aria-label={`移除目标组 ${groupIndex + 1} 条件 ${index + 1} 的 ${category}`}
                           onClick={() => updateTarget(groupIndex, index, selected.filter(value => value !== category).join("|"))}>
-                          {categoryLabels[category] ?? category} <span aria-hidden="true">×</span>
+                          {categoryLabels[category] ?? (customStatPattern.test(category)
+                            ? `${category.replace(">", " 总和 > ")}%` : category)} <span aria-hidden="true">×</span>
                         </button>
                       ))}
-                      <select aria-label={`给目标组 ${groupIndex + 1} 条件 ${index + 1} 添加词条`} value="" disabled={busy || !available.length}
+                      <select aria-label={`给目标组 ${groupIndex + 1} 条件 ${index + 1} 添加词条`} value="" disabled={busy}
                         onChange={event => {
-                          if (event.target.value) updateTarget(groupIndex, index, [...selected, event.target.value].join("|"));
+                          if (event.target.value === "custom") setCustomTarget({ group: groupIndex, slot: index });
+                          else if (event.target.value) updateTarget(groupIndex, index, [...selected, event.target.value].join("|"));
                         }}>
                         <option value="" disabled>{selected.length ? "添加备选" : "任意 · 选择词条"}</option>
                         {available.map(category => <option key={category} value={category}>{categoryLabels[category] ?? category}</option>)}
+                        <option value="custom">自定义主属性总和…</option>
                       </select>
+                      {customTarget?.group === groupIndex && customTarget.slot === index && <>
+                        <select aria-label="主属性" value={customStat} disabled={busy}
+                          onChange={event => setCustomStat(event.target.value)}>
+                          {["STR", "DEX", "INT", "LUK"].map(stat => <option key={stat}>{stat}</option>)}
+                        </select>
+                        <label>总和 &gt; <input aria-label="主属性总和门槛" type="number" min="0" max="999.9"
+                          step="0.1" value={customMinimum} disabled={busy}
+                          onChange={event => setCustomMinimum(event.target.value)} />%</label>
+                        <button type="button" disabled={busy || !customStatPattern.test(`${customStat}>${customMinimum}`)}
+                          onClick={() => {
+                            updateTarget(groupIndex, index,
+                              [...new Set([...selected, `${customStat}>${Number(customMinimum)}`])].join("|"));
+                            setCustomTarget(null);
+                          }}>添加</button>
+                        <button type="button" onClick={() => setCustomTarget(null)}>取消</button>
+                      </>}
                     </div>
                   </div>;
                 })}

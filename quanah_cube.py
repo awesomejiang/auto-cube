@@ -65,6 +65,18 @@ THRESHOLD_TARGETS = {
     for stat, minimums in STAT_THRESHOLDS.items()
     for minimum in minimums
 }
+CUSTOM_STAT_TARGET = re.compile(r"(STR|DEX|INT|LUK)>([0-9]{1,3})(?:\.([0-9]))?")
+
+
+def stat_target_minimum(choice):
+    if choice in THRESHOLD_TARGETS:
+        stat, minimum = THRESHOLD_TARGETS[choice]
+        return stat, minimum * 10
+    match = CUSTOM_STAT_TARGET.fullmatch(choice)
+    if match:
+        stat, whole, tenth = match.groups()
+        return stat, int(whole) * 10 + int(tenth or 0) + 1
+    return None
 POTENTIAL_TYPES = {
     "STR": r"str",
     "DEX": r"dex",
@@ -162,7 +174,7 @@ def potential_choices(line):
 def matches_potential(targets, lines):
     if len(lines) != 3:
         return False
-    if any(choices & THRESHOLD_TARGETS.keys() for choices in targets):
+    if any(stat_target_minimum(choice) for choices in targets for choice in choices):
         return matches_with_stat_totals(targets, lines)
     if any(choices & COOLDOWN_SECONDS.keys() for choices in targets):
         return matches_with_cooldown(targets, lines)
@@ -183,10 +195,10 @@ def matches_with_stat_totals(targets, lines):
         required = []
         totals = {}
         for choice in selection:
-            if choice in THRESHOLD_TARGETS:
-                stat, minimum = THRESHOLD_TARGETS[choice]
-                # Use tenths of a percent so the 1.1 conversion stays exact.
-                totals[stat] = totals.get(stat, 0) + minimum * 10
+            threshold = stat_target_minimum(choice)
+            if threshold:
+                stat, minimum = threshold
+                totals[stat] = totals.get(stat, 0) + minimum
             elif choice in COOLDOWN_SECONDS:
                 totals["CD"] = totals.get("CD", 0) + COOLDOWN_SECONDS[choice]
             elif choice != "*":
@@ -264,7 +276,7 @@ def parse_target(value):
     choices = frozenset(part.strip() for part in (value.strip().upper() or "*").split("|"))
     if "CD" in choices:
         choices = (choices - {"CD"}) | {"CD1", "CD2"}
-    if choices == {"*"} or choices <= (POTENTIAL_TYPES.keys() | THRESHOLD_TARGETS.keys()):
+    if choices == {"*"} or all(choice in POTENTIAL_TYPES or stat_target_minimum(choice) for choice in choices):
         return choices
     raise ValueError("请输入词条类别，例如 STR|ALL，或留空。")
 
@@ -620,15 +632,24 @@ def read_comparison_cp(read, frame, region):
     return tuple(values)
 
 
+def dialog_layouts(frame):
+    sx, sy = frame.width / 2048, frame.height / 1152
+    yield sx, sy, 0, 0
+    # A wider or taller client can center a uniformly scaled dialog.
+    scale = min(sx, sy)
+    if abs(sx - sy) > scale * .03:
+        yield scale, scale, (frame.width - 2048 * scale) / 2, (frame.height - 1152 * scale) / 2
+
+
 def has_teal_dialog(frame):
-    for y in range(360, 661, 10):
-        matches = 0
-        for x in range(800, 1250, 25):
-            r, g, b = frame.getpixel((x * frame.width // REF_WIDTH,
-                                      y * frame.height // REF_HEIGHT))[:3]
-            matches += g - r >= 65 and b - r >= 75 and abs(b - g) <= 65
-        if matches >= 16:
-            return True
+    for sx, sy, dx, dy in dialog_layouts(frame):
+        for y in range(360, 661, 10):
+            matches = 0
+            for x in range(800, 1250, 25):
+                r, g, b = frame.getpixel((round(x * sx + dx), round(y * sy + dy)))[:3]
+                matches += g - r >= 65 and b - r >= 75 and abs(b - g) <= 65
+            if matches >= 16:
+                return True
     return False
 
 
@@ -657,29 +678,33 @@ def matches_confirmation_template(frame, expected, *, flame=False, mapae=False):
     patches = CONFIRMATION_PATCHES[expected]
     if flame:
         patches = {**patches, "message": FLAME_CONFIRMATION_MESSAGES[expected]}
-    for name, bounds in patches.items():
-        prefix = "mapae-" if mapae else "flame-" if flame and name == "message" else ""
-        template = confirmation_template(f"{prefix}{expected}-{name}")
-        if template is None:
-            return False
-        left, top, right, bottom = bounds
-        box = (round(left * frame.width / 2560), round(top * frame.height / 1440),
-               round(right * frame.width / 2560), round(bottom * frame.height / 1440))
-        patch = frame.crop(box).convert("RGB")
-        if patch.size != template.size:
-            patch = patch.resize(template.size, Image.Resampling.BILINEAR)
-        difference = ImageChops.difference(template, patch)
-        if max(ImageStat.Stat(difference).rms) > 12:
-            return False
-    return True
+    for sx, sy, dx, dy in dialog_layouts(frame):
+        for name, (left, top, right, bottom) in patches.items():
+            prefix = "mapae-" if mapae else "flame-" if flame and name == "message" else ""
+            template = confirmation_template(f"{prefix}{expected}-{name}")
+            if template is None:
+                return False
+            box = (round(left * .8 * sx + dx), round(top * .8 * sy + dy),
+                   round(right * .8 * sx + dx), round(bottom * .8 * sy + dy))
+            patch = frame.crop(box).convert("RGB")
+            if patch.size != template.size:
+                patch = patch.resize(template.size, Image.Resampling.BILINEAR)
+            difference = ImageChops.difference(template, patch)
+            if max(ImageStat.Stat(difference).rms) > 12:
+                break
+        else:
+            return True
+    return False
 
 
-def read_confirmation(frame, expected):
+def read_confirmation(frame, expected, layout=None):
     # The two dialogs share a center, but the material dialog is taller.
+    sx, sy, dx, dy = layout or next(dialog_layouts(frame))
+
     def read(box, psm):
         left, top, right, bottom = box
-        scaled = (round(left * frame.width / 2048), round(top * frame.height / 1152),
-                  round(right * frame.width / 2048), round(bottom * frame.height / 1152))
+        scaled = (round(left * sx + dx), round(top * sy + dy),
+                  round(right * sx + dx), round(bottom * sy + dy))
         return ocr_box(frame, scaled, psm=psm).strip()
 
     message = read((810, 471, 1240, 581), 6)
@@ -886,9 +911,12 @@ def wait_for(window, expected, *, allow_failure=True, read_cp=True, targets=None
                         and matches_confirmation_template(frame, expected, mapae=True))):
                 state = expected
             else:
-                cropped = read_confirmation(frame, expected)
-                state = classify(cropped, "", True, flame=flame)
-                comparison_error = "确认框 OCR 原文：" + " | ".join(cropped.splitlines())
+                for layout in dialog_layouts(frame):
+                    cropped = read_confirmation(frame, expected, layout)
+                    state = classify(cropped, "", True, flame=flame)
+                    comparison_error = "确认框 OCR 原文：" + " | ".join(cropped.splitlines())
+                    if state is not None:
+                        break
         elif modal and expected == RESULT:
             cropped = read_confirmation(frame, FAILURE)
             if classify(cropped, "", True, flame=flame) == FAILURE:
