@@ -66,16 +66,17 @@ THRESHOLD_TARGETS = {
     for minimum in minimums
 }
 CUSTOM_STAT_TARGET = re.compile(r"(STR|DEX|INT|LUK)>([0-9]{1,3})(?:\.([0-9]))?")
+STAT_PERCENT_SCALE = 100
 
 
 def stat_target_minimum(choice):
     if choice in THRESHOLD_TARGETS:
         stat, minimum = THRESHOLD_TARGETS[choice]
-        return stat, minimum * 10
+        return stat, minimum * STAT_PERCENT_SCALE
     match = CUSTOM_STAT_TARGET.fullmatch(choice)
     if match:
         stat, whole, tenth = match.groups()
-        return stat, int(whole) * 10 + int(tenth or 0) + 1
+        return stat, int(whole) * STAT_PERCENT_SCALE + int(tenth or 0) * 10 + 1
     return None
 POTENTIAL_TYPES = {
     "STR": r"str",
@@ -205,7 +206,7 @@ def matches_with_stat_totals(targets, lines):
                 required.append(choice)
 
         main_stats = (totals.keys() | set(required)) & (STAT_THRESHOLDS.keys() - {"ALL"})
-        all_to_main_weight = 11 if len(main_stats) == 1 else 10
+        all_to_main_weight = 115 if len(main_stats) == 1 else STAT_PERCENT_SCALE
         for order in permutations(lines):
             assigned = tuple(zip(required, order))
             if any(wanted != kind and not (isinstance(kind, frozenset) and wanted in kind)
@@ -227,7 +228,7 @@ def matches_with_stat_totals(targets, lines):
                         if isinstance(kind, frozenset) or clipped:
                             options.append((stat, minimum, True))
                         elif percent:
-                            weight = all_to_main_weight if kind == "ALL" and stat != "ALL" else 10
+                            weight = all_to_main_weight if kind == "ALL" and stat != "ALL" else STAT_PERCENT_SCALE
                             options.append((stat, int(percent[1]) * weight, False))
                 row_options.append(options)
 
